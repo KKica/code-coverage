@@ -82,7 +82,7 @@ runs:
         COVERAGE_FILE_PATTERN: ${{ inputs.coverage_file_pattern }}
       run: |
         python3 - <<'PY'
-        import glob, os, re, sys
+        import glob, os, sys
         import xml.etree.ElementTree as ET
 
         pattern = os.path.join(os.environ["COVERAGE_DIRECTORY"], os.environ["COVERAGE_FILE_PATTERN"])
@@ -91,25 +91,22 @@ runs:
             print(f"::error::No coverage files match '{pattern}'.")
             sys.exit(1)
 
-        def totals(root):
-            """Covered and valid line and branch counts of one Cobertura file."""
-            attrs = ("lines-covered", "lines-valid", "branches-covered", "branches-valid")
-            if all(root.get(a) is not None for a in attrs):
-                return [int(float(root.get(a))) for a in attrs]
-            # Some tools leave out the totals, so count the <line> elements instead
-            lc = lv = bc = bv = 0
-            for line in root.iter("line"):
-                lv += 1
-                lc += float(line.get("hits", "0") or 0) > 0
-                m = re.search(r"\((\d+)/(\d+)\)", line.get("condition-coverage", ""))
-                if m:
-                    bc += int(m.group(1))
-                    bv += int(m.group(2))
-            return [lc, lv, bc, bv]
+        ATTRS = ("lines-covered", "lines-valid", "branches-covered", "branches-valid")
+
+        def totals(path):
+            """Covered and valid line and branch counts from the root of one Cobertura file."""
+            root = ET.parse(path).getroot()
+            missing = [a for a in ATTRS if root.get(a) is None]
+            if missing:
+                # The report step (CodeCoverageSummary) needs these totals too
+                print(f"::error file={path}::Missing {', '.join(missing)} on the <coverage> element. "
+                      "Use a tool that writes Cobertura totals, such as Coverlet, coverage.py or Istanbul.")
+                sys.exit(1)
+            return [int(float(root.get(a))) for a in ATTRS]
 
         lc = lv = bc = bv = 0
         for f in files:
-            c = totals(ET.parse(f).getroot())
+            c = totals(f)
             lc, lv, bc, bv = lc + c[0], lv + c[1], bc + c[2], bv + c[3]
             print(f"{f}: lines {c[0]}/{c[1]}, branches {c[2]}/{c[3]}")
 

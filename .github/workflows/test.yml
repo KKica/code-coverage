@@ -37,28 +37,6 @@ jobs:
           grep -q "Fixture.Unit" "$REPORT"
           grep -q "Fixture.Integration" "$REPORT"
 
-  no-totals:
-    name: Files without root totals are counted line by line
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Run action
-        id: cov
-        uses: ./
-        with:
-          coverage_directory: tests/fixtures/no-totals
-          add_pr_comment: 'false'
-
-      - name: Check results
-        env:
-          LINE: ${{ steps.cov.outputs.line_rate }}
-          BRANCH: ${{ steps.cov.outputs.branch_rate }}
-        run: |
-          set -x
-          test "$LINE" = "75.00"
-          test "$BRANCH" = "75.00"
-
   below-minimum:
     name: Coverage below minimum fails
     runs-on: ubuntu-latest
@@ -78,6 +56,10 @@ jobs:
             minimum_coverage: '10'
             minimum_branch_coverage: ''
             coverage_directory: tests/fixtures/missing
+          - case: no totals
+            minimum_coverage: ''
+            minimum_branch_coverage: ''
+            coverage_directory: tests/fixtures/no-totals
     steps:
       - uses: actions/checkout@v7
 
@@ -95,7 +77,16 @@ jobs:
       - name: Check it failed
         env:
           OUTCOME: ${{ steps.cov.outcome }}
-        run: test "$OUTCOME" = "failure"
+          LINE: ${{ steps.cov.outputs.line_rate }}
+          CASE: ${{ matrix.case }}
+        run: |
+          set -x
+          test "$OUTCOME" = "failure"
+          # Input and file problems must stop the action before any rate is calculated
+          case "$CASE" in
+            "no files"|"no totals") test -z "$LINE" ;;
+            *) test "$LINE" = "75.00" ;;
+          esac
 
   from-artifact:
     name: Coverage from an artifact is downloaded and the artifact deleted
