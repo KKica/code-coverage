@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<coverage line-rate="0.8" branch-rate="0.75" version="1.9" timestamp="1718000000" lines-covered="80" lines-valid="100" branches-covered="30" branches-valid="40">
+  <sources>
+    <source>/src</source>
+  </sources>
+  <packages>
+    <package name="Fixture.Unit" line-rate="0.8" branch-rate="0.75" complexity="20">
+      <classes>
+        <class name="Fixture.Unit.Calculator" filename="Calculator.cs" line-rate="0.8" branch-rate="0.75" complexity="20">
+          <methods />
+          <lines />
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>

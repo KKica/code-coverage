@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<coverage line-rate="0.5" branch-rate="1" version="1.9" timestamp="1718000000" lines-covered="10" lines-valid="20" branches-covered="0" branches-valid="0">
+  <sources>
+    <source>/src</source>
+  </sources>
+  <packages>
+    <package name="Fixture.Integration" line-rate="0.5" branch-rate="1" complexity="4">
+      <classes>
+        <class name="Fixture.Integration.Api" filename="Api.cs" line-rate="0.5" branch-rate="1" complexity="4">
+          <methods />
+          <lines />
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>
