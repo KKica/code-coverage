@@ -1,35 +1,97 @@
-# Code Coverage Action
+# Cobertura code coverage gate
 
-A GitHub Action to process COBERTURA code coverage reports, generate summaries, add comments to pull requests, and fail the workflow if the coverage is below a specified threshold.
+[![Test action](https://github.com/KKica/code-coverage/actions/workflows/test.yml/badge.svg)](https://github.com/KKica/code-coverage/actions/workflows/test.yml)
 
-## Inputs
+A GitHub Action that reads [Cobertura](https://cobertura.github.io/cobertura/) coverage files, such as those from Coverlet (`dotnet test --collect:"XPlat Code Coverage"`), Jest, pytest-cov or JaCoCo with a converter, and then:
 
-| Name                        | Description                                              | Required | Default                                |
-|-----------------------------|----------------------------------------------------------|----------|----------------------------------------|
-| `code_coverage_artifacts_name` | The name of the code coverage artifacts                  | false    |                                        |
-| `coverage_directory`        | The directory to store the coverage results              | true     | `coverage`                             |
-| `coverage_results_path`     | The path to the coverage results file                    | true     | `code-coverage-results.md`             |
-| `minimum_coverage`          | The minimum acceptable code coverage percentage          | false    |                                        |
-| `add_pr_comment`            | Add coverage comment to pull requests                    | false    | `true`                                 |
-| `add_to_summary`            | Add coverage report to job summary                       | false    | `true`                                 |
-| `delete_artifact`           | Delete the code coverage artifact after use              | false    | `true`                                 |
+- adds a coverage table and badge to the job summary
+- posts the same table as a comment on the pull request, replacing the previous one
+- fails the build when line or branch coverage is below your minimum
+
+Several coverage files, for example one per test project, are combined into one total.
 
 ## Usage
 
-To use this action in your workflow, add a step to call it with the appropriate inputs. Here is an example:
+Coverage collected in the same job:
 
 ```yaml
 jobs:
-  code-coverage:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: dotnet test --collect:"XPlat Code Coverage" --results-directory coverage
+
+      - uses: KKica/code-coverage@v1
+        with:
+          minimum_coverage: '60'
+```
+
+Coverage collected in another job and passed on as an artifact:
+
+```yaml
+jobs:
+  test:
     runs-on: ubuntu-latest
     steps:
-      - name: Use Code Coverage Action
-        uses: KKica/code-coverage@v0.1.0
+      - uses: actions/checkout@v7
+      - run: dotnet test --collect:"XPlat Code Coverage" --results-directory coverage
+      - uses: actions/upload-artifact@v7
         with:
-          code_coverage_artifacts_name: ${{ env.CODE_COVERAGE_ARTIFACTS_NAME }}
-          coverage_directory: ${{ env.COVERAGE_DIRECTORY }}
-          coverage_results_path: ${{ env.COVERAGE_RESULTS_PATH }}
-          minimum_coverage: ${{ env.MINIMUM_COVERAGE }} # optional
-          add_pr_comment: 'true' # optional
-          add_to_summary: 'true' # optional
-          delete_artifact: 'true' # optional
+          name: coverage
+          path: coverage
+
+  coverage:
+    runs-on: ubuntu-latest
+    needs: test
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: KKica/code-coverage@v1
+        with:
+          artifact_name: coverage
+          minimum_coverage: '60'
+```
+
+## Inputs
+
+| Name | Description | Default |
+|---|---|---|
+| `artifact_name` | Artifact holding the coverage files. It is downloaded into `coverage_directory`. Empty if the files are already in the workspace | |
+| `coverage_directory` | Folder, relative to the workspace, that holds the coverage files | `coverage` |
+| `coverage_file_pattern` | Glob, relative to `coverage_directory`, matching the Cobertura files. `**` matches any number of folders | `**/coverage.cobertura.xml` |
+| `minimum_coverage` | Minimum line coverage percentage. Empty skips the check | |
+| `minimum_branch_coverage` | Minimum branch coverage percentage | same as `minimum_coverage` |
+| `thresholds` | Lower and upper percentages for the badge colour and health indicators | `50 75` |
+| `add_pr_comment` | Add or replace a coverage comment on the pull request | `true` |
+| `add_to_summary` | Add the coverage report to the job summary | `true` |
+| `delete_artifact` | Delete the coverage artifact after use | `true` |
+
+## Outputs
+
+| Name | Description |
+|---|---|
+| `line_rate` | Overall line coverage percentage, for example `75.00` |
+| `branch_rate` | Overall branch coverage percentage. `100.00` when there are no branches |
+| `report_path` | Path of the Markdown report, `code-coverage-results.md` |
+
+## Requirements
+
+- A **Linux** runner, because the report is generated by [irongut/CodeCoverageSummary](https://github.com/irongut/CodeCoverageSummary), which runs in Docker.
+- `pull-requests: write` permission for the PR comment. Pull requests from forks get a read-only token: there the comment step logs an error and the action carries on.
+
+## Upgrading from v0.1.x
+
+- `code_coverage_artifacts_name` is renamed to `artifact_name`.
+- `coverage_results_path` is removed. The report is always `code-coverage-results.md`; read it from the `report_path` output.
+- Coverage files are now found at any depth under `coverage_directory`, not only one folder down.
+- `minimum_coverage` still checks both line and branch coverage. Use `minimum_branch_coverage` to set a different branch minimum.
+
+## Licence
+
+[MIT](LICENSE)

@@ -1,0 +1,135 @@
+name: Test action
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+jobs:
+  passes:
+    name: Coverage above minimum passes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run action
+        id: cov
+        uses: ./
+        with:
+          coverage_directory: tests/fixtures/coverage
+          minimum_coverage: '70'
+
+      - name: Check results
+        env:
+          LINE: ${{ steps.cov.outputs.line_rate }}
+          BRANCH: ${{ steps.cov.outputs.branch_rate }}
+          REPORT: ${{ steps.cov.outputs.report_path }}
+        run: |
+          set -x
+          test "$LINE" = "75.00"
+          test "$BRANCH" = "75.00"
+          test -s "$REPORT"
+          grep -q "Fixture.Unit" "$REPORT"
+          grep -q "Fixture.Integration" "$REPORT"
+
+  no-totals:
+    name: Files without root totals are counted line by line
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run action
+        id: cov
+        uses: ./
+        with:
+          coverage_directory: tests/fixtures/no-totals
+          add_pr_comment: 'false'
+
+      - name: Check results
+        env:
+          LINE: ${{ steps.cov.outputs.line_rate }}
+          BRANCH: ${{ steps.cov.outputs.branch_rate }}
+        run: |
+          set -x
+          test "$LINE" = "75.00"
+          test "$BRANCH" = "75.00"
+
+  below-minimum:
+    name: Coverage below minimum fails
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - case: line
+            minimum_coverage: '80'
+            minimum_branch_coverage: ''
+          - case: branch
+            minimum_coverage: '70'
+            minimum_branch_coverage: '80'
+          - case: not a number
+            minimum_coverage: 'high'
+            minimum_branch_coverage: ''
+          - case: no files
+            minimum_coverage: '10'
+            minimum_branch_coverage: ''
+            coverage_directory: tests/fixtures/missing
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run action
+        id: cov
+        continue-on-error: true
+        uses: ./
+        with:
+          coverage_directory: ${{ matrix.coverage_directory || 'tests/fixtures/coverage' }}
+          minimum_coverage: ${{ matrix.minimum_coverage }}
+          minimum_branch_coverage: ${{ matrix.minimum_branch_coverage }}
+          add_pr_comment: 'false'
+          add_to_summary: 'false'
+
+      - name: Check it failed
+        env:
+          OUTCOME: ${{ steps.cov.outcome }}
+        run: test "$OUTCOME" = "failure"
+
+  from-artifact:
+    name: Coverage from an artifact is downloaded and the artifact deleted
+    runs-on: ubuntu-latest
+    env:
+      ARTIFACT: coverage-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Upload coverage fixture
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: tests/fixtures/coverage
+
+      - name: Remove local copy
+        run: rm -rf tests/fixtures/coverage
+
+      - name: Run action
+        id: cov
+        uses: ./
+        with:
+          artifact_name: ${{ env.ARTIFACT }}
+          coverage_directory: downloaded-coverage
+          minimum_coverage: '70'
+          add_pr_comment: 'false'
+
+      - name: Check results
+        env:
+          LINE: ${{ steps.cov.outputs.line_rate }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -x
+          test "$LINE" = "75.00"
+          test -f downloaded-coverage/unit/3f2a9c/coverage.cobertura.xml
+          left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq "[.artifacts[] | select(.name == \"$ARTIFACT\")] | length")
+          test "$left" = "0"

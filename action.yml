@@ -1,97 +1,193 @@
-name: 'Code Coverage Action'
-description: 'A GitHub Action to process COBERTURA code coverage reports and fail if coverage is too low'
+name: 'Cobertura code coverage gate'
+description: 'Summarizes Cobertura coverage reports in the job summary and a PR comment, and fails when line or branch coverage is too low'
+author: 'Kristjan Kica'
+branding:
+  icon: 'check-circle'
+  color: 'green'
+
 inputs:
-  code_coverage_artifacts_name:
-    description: 'The name of the code coverage artifacts'
-    required: false
-  coverage_directory:
-    description: 'The directory to store the coverage results'
-    required: true
-    default: 'coverage'
-  coverage_results_path:
-    description: 'The path to the coverage results file'
-    required: true
-    default: 'code-coverage-results.md'
-  minimum_coverage:
-    description: 'The minimum acceptable code coverage percentage'
+  artifact_name:
+    description: 'Name of an artifact holding the coverage files. It is downloaded into coverage_directory. Leave empty if the files are already in the workspace'
     required: false
     default: ''
+  coverage_directory:
+    description: 'Folder, relative to the workspace, that holds the coverage files'
+    required: false
+    default: 'coverage'
+  coverage_file_pattern:
+    description: 'Glob, relative to coverage_directory, that matches the Cobertura files. ** matches any number of folders'
+    required: false
+    default: '**/coverage.cobertura.xml'
+  minimum_coverage:
+    description: 'Minimum line coverage percentage. Leave empty to skip the check'
+    required: false
+    default: ''
+  minimum_branch_coverage:
+    description: 'Minimum branch coverage percentage. Defaults to minimum_coverage'
+    required: false
+    default: ''
+  thresholds:
+    description: 'Lower and upper percentages for the badge colour and health indicators, separated by a space'
+    required: false
+    default: '50 75'
   add_pr_comment:
-    description: 'Add coverage comment to PR'
+    description: 'Add or replace a coverage comment on the pull request. Needs the pull-requests: write permission'
     required: false
     default: 'true'
   add_to_summary:
-    description: 'Add coverage report to job summary'
+    description: 'Add the coverage report to the job summary'
     required: false
     default: 'true'
   delete_artifact:
-    description: 'Delete the code coverage artifact after use'
+    description: 'Delete the coverage artifact after use'
     required: false
     default: 'true'
+
+outputs:
+  line_rate:
+    description: 'Overall line coverage percentage'
+    value: ${{ steps.rates.outputs.line_rate }}
+  branch_rate:
+    description: 'Overall branch coverage percentage'
+    value: ${{ steps.rates.outputs.branch_rate }}
+  report_path:
+    description: 'Path of the Markdown coverage report'
+    value: 'code-coverage-results.md'
 
 runs:
   using: 'composite'
   steps:
-    - name: Download test coverage artifacts
-      if: ${{ inputs.code_coverage_artifacts_name != '' }}
-      uses: actions/download-artifact@v4
-      with:
-        name: ${{ inputs.code_coverage_artifacts_name }}
-        path: ./${{ inputs.coverage_directory }}
+    - name: Check runner
+      shell: bash
+      env:
+        RUNNER_OS_NAME: ${{ runner.os }}
+      run: |
+        if [[ "$RUNNER_OS_NAME" != "Linux" ]]; then
+          echo "::error::This action uses a Docker-based step and needs a Linux runner."
+          exit 1
+        fi
 
-    - name: Generate code Coverage Summary Report
+    - name: Download coverage artifact
+      if: ${{ inputs.artifact_name != '' }}
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifact_name }}
+        path: ${{ inputs.coverage_directory }}
+
+    - name: Calculate coverage
+      id: rates
+      shell: bash
+      env:
+        COVERAGE_DIRECTORY: ${{ inputs.coverage_directory }}
+        COVERAGE_FILE_PATTERN: ${{ inputs.coverage_file_pattern }}
+      run: |
+        python3 - <<'PY'
+        import glob, os, re, sys
+        import xml.etree.ElementTree as ET
+
+        pattern = os.path.join(os.environ["COVERAGE_DIRECTORY"], os.environ["COVERAGE_FILE_PATTERN"])
+        files = sorted(glob.glob(pattern, recursive=True))
+        if not files:
+            print(f"::error::No coverage files match '{pattern}'.")
+            sys.exit(1)
+
+        def totals(root):
+            """Covered and valid line and branch counts of one Cobertura file."""
+            attrs = ("lines-covered", "lines-valid", "branches-covered", "branches-valid")
+            if all(root.get(a) is not None for a in attrs):
+                return [int(float(root.get(a))) for a in attrs]
+            # Some tools leave out the totals, so count the <line> elements instead
+            lc = lv = bc = bv = 0
+            for line in root.iter("line"):
+                lv += 1
+                lc += float(line.get("hits", "0") or 0) > 0
+                m = re.search(r"\((\d+)/(\d+)\)", line.get("condition-coverage", ""))
+                if m:
+                    bc += int(m.group(1))
+                    bv += int(m.group(2))
+            return [lc, lv, bc, bv]
+
+        lc = lv = bc = bv = 0
+        for f in files:
+            c = totals(ET.parse(f).getroot())
+            lc, lv, bc, bv = lc + c[0], lv + c[1], bc + c[2], bv + c[3]
+            print(f"{f}: lines {c[0]}/{c[1]}, branches {c[2]}/{c[3]}")
+
+        line_rate = 100.0 * lc / lv if lv else 100.0
+        branch_rate = 100.0 * bc / bv if bv else 100.0
+        print(f"Total: line coverage {line_rate:.2f}%, branch coverage {branch_rate:.2f}%")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            out.write(f"line_rate={line_rate:.2f}\n")
+            out.write(f"branch_rate={branch_rate:.2f}\n")
+            out.write(f"files={','.join(files)}\n")
+        PY
+
+    - name: Generate coverage report
       uses: irongut/CodeCoverageSummary@v1.3.0
       with:
-        filename: '${{ inputs.coverage_directory }}/*/coverage.cobertura.xml'
+        filename: ${{ steps.rates.outputs.files }}
         badge: true
         format: 'markdown'
         output: 'both'
+        thresholds: ${{ inputs.thresholds }}
 
-    - name: Add Coverage PR Comment
+    - name: Add coverage PR comment
       if: ${{ inputs.add_pr_comment == 'true' && github.event_name == 'pull_request' }}
-      uses: marocchino/sticky-pull-request-comment@v2
+      # A missing permission, as on pull requests from forks, should not fail the coverage check
+      continue-on-error: true
+      uses: marocchino/sticky-pull-request-comment@v4
       with:
+        header: code-coverage
         recreate: true
-        path: ${{ inputs.coverage_results_path }}
+        path: code-coverage-results.md
 
-    - name: Write Coverage to Job Summary
+    - name: Write coverage to job summary
       if: ${{ inputs.add_to_summary == 'true' }}
       shell: bash
-      run: cat ${{ inputs.coverage_results_path }} >> $GITHUB_STEP_SUMMARY
+      run: cat code-coverage-results.md >> "$GITHUB_STEP_SUMMARY"
 
-    - name: Parse code coverage from the markdown file
-      if: ${{ inputs.minimum_coverage != '' }}
-      shell: bash
-      run: |
-        # Extract the last line
-        last_line=$(tail -n 1 ${{ inputs.coverage_results_path }})
-        echo "Code coverage summary: $last_line"
-        # Extract line-rate and branch-rate using regex
-        if [[ "$last_line" =~ \*\*Summary\*\*.*\*\*([0-9]+)%\*\*.*\*\*([0-9]+)%\*\* ]]; then
-          line_rate="${BASH_REMATCH[1]}"
-          branch_rate="${BASH_REMATCH[2]}"
-        else
-          echo "Could not parse coverage percentages"
-          exit 1
-        fi
-        # Log the extracted rates
-        echo "Line Rate: $line_rate%"
-        echo "Branch Rate: $branch_rate%"
-        # Set the rates as environment variables
-        echo "line_rate=$line_rate" >> $GITHUB_ENV
-        echo "branch_rate=$branch_rate" >> $GITHUB_ENV
-
-    - name: Fail workflow if coverage is too low
-      if: ${{ inputs.minimum_coverage != '' }}
-      shell: bash
-      run: |
-        if (( line_rate < ${{ inputs.minimum_coverage }} || branch_rate < ${{ inputs.minimum_coverage }} )); then
-          echo "Code coverage is too low"
-          exit 1
-        fi
-
-    - name: Delete code coverage artifact
-      if: ${{ inputs.delete_artifact == 'true' && inputs.code_coverage_artifacts_name != '' }}
-      uses: geekyeggo/delete-artifact@v5
+    - name: Delete coverage artifact
+      if: ${{ !cancelled() && inputs.delete_artifact == 'true' && inputs.artifact_name != '' }}
+      uses: geekyeggo/delete-artifact@v6
       with:
-        name: ${{ inputs.code_coverage_artifacts_name }}
+        name: ${{ inputs.artifact_name }}
+
+    - name: Check minimum coverage
+      if: ${{ inputs.minimum_coverage != '' || inputs.minimum_branch_coverage != '' }}
+      shell: bash
+      env:
+        LINE_RATE: ${{ steps.rates.outputs.line_rate }}
+        BRANCH_RATE: ${{ steps.rates.outputs.branch_rate }}
+        MIN_LINE: ${{ inputs.minimum_coverage }}
+        MIN_BRANCH: ${{ inputs.minimum_branch_coverage }}
+      run: |
+        python3 - <<'PY'
+        import os, sys
+
+        def number(name):
+            value = os.environ[name].strip()
+            if not value:
+                return None
+            try:
+                return float(value)
+            except ValueError:
+                print(f"::error::{name.lower()} must be a number, got '{value}'.")
+                sys.exit(1)
+
+        min_line = number("MIN_LINE")
+        min_branch = number("MIN_BRANCH")
+        if min_branch is None:
+            min_branch = min_line
+        line, branch = float(os.environ["LINE_RATE"]), float(os.environ["BRANCH_RATE"])
+
+        failed = False
+        if min_line is not None and line < min_line:
+            print(f"::error::Line coverage {line:.2f}% is below the minimum of {min_line:g}%.")
+            failed = True
+        if min_branch is not None and branch < min_branch:
+            print(f"::error::Branch coverage {branch:.2f}% is below the minimum of {min_branch:g}%.")
+            failed = True
+        if not failed:
+            print(f"Coverage is above the minimum: lines {line:.2f}%, branches {branch:.2f}%.")
+        sys.exit(1 if failed else 0)
+        PY

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<coverage line-rate="0.75" branch-rate="0.75" version="1.9" timestamp="1718000000">
+  <packages>
+    <package name="Fixture.NoTotals" line-rate="0.75" branch-rate="0.75" complexity="2">
+      <classes>
+        <class name="Fixture.NoTotals.Parser" filename="Parser.cs" line-rate="0.75" branch-rate="0.75" complexity="2">
+          <methods />
+          <lines>
+            <line number="1" hits="3" branch="false" />
+            <line number="2" hits="1" branch="true" condition-coverage="50% (1/2)" />
+            <line number="3" hits="2" branch="true" condition-coverage="100% (2/2)" />
+            <line number="4" hits="0" branch="false" />
+          </lines>
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>
