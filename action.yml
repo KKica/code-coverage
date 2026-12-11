@@ -57,16 +57,6 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Check runner
-      shell: bash
-      env:
-        RUNNER_OS_NAME: ${{ runner.os }}
-      run: |
-        if [[ "$RUNNER_OS_NAME" != "Linux" ]]; then
-          echo "::error::This action uses a Docker-based step and needs a Linux runner."
-          exit 1
-        fi
-
     - name: Download coverage artifact
       if: ${{ inputs.artifact_name != '' }}
       uses: actions/download-artifact@v8
@@ -74,59 +64,86 @@ runs:
         name: ${{ inputs.artifact_name }}
         path: ${{ inputs.coverage_directory }}
 
-    - name: Calculate coverage
+    - name: Calculate coverage and write report
       id: rates
       shell: bash
       env:
         COVERAGE_DIRECTORY: ${{ inputs.coverage_directory }}
         COVERAGE_FILE_PATTERN: ${{ inputs.coverage_file_pattern }}
+        THRESHOLDS: ${{ inputs.thresholds }}
+        REPORT_PATH: code-coverage-results.md
       run: |
-        python3 - <<'PY'
+        "$(command -v python3 || command -v python)" - <<'PY'
         import glob, os, sys
         import xml.etree.ElementTree as ET
+
+        def fail(message):
+            print(f"::error::{message}")
+            sys.exit(1)
+
+        try:
+            lower, upper = (float(t) for t in os.environ["THRESHOLDS"].split())
+        except ValueError:
+            fail(f"thresholds must be two numbers separated by a space, got '{os.environ['THRESHOLDS']}'.")
 
         pattern = os.path.join(os.environ["COVERAGE_DIRECTORY"], os.environ["COVERAGE_FILE_PATTERN"])
         files = sorted(glob.glob(pattern, recursive=True))
         if not files:
-            print(f"::error::No coverage files match '{pattern}'.")
-            sys.exit(1)
+            fail(f"No coverage files match '{pattern}'.")
 
         ATTRS = ("lines-covered", "lines-valid", "branches-covered", "branches-valid")
-
-        def totals(path):
-            """Covered and valid line and branch counts from the root of one Cobertura file."""
+        lc = lv = bc = bv = 0
+        complexity = 0.0
+        packages = []
+        for path in files:
             root = ET.parse(path).getroot()
             missing = [a for a in ATTRS if root.get(a) is None]
             if missing:
-                # The report step (CodeCoverageSummary) needs these totals too
-                print(f"::error file={path}::Missing {', '.join(missing)} on the <coverage> element. "
-                      "Use a tool that writes Cobertura totals, such as Coverlet, coverage.py or Istanbul.")
-                sys.exit(1)
-            return [int(float(root.get(a))) for a in ATTRS]
-
-        lc = lv = bc = bv = 0
-        for f in files:
-            c = totals(f)
+                fail(f"{path} has no {', '.join(missing)} on its <coverage> element. "
+                     "Use a tool that writes Cobertura totals, such as Coverlet, coverage.py or Istanbul.")
+            c = [int(float(root.get(a))) for a in ATTRS]
             lc, lv, bc, bv = lc + c[0], lv + c[1], bc + c[2], bv + c[3]
-            print(f"{f}: lines {c[0]}/{c[1]}, branches {c[2]}/{c[3]}")
+            print(f"{path}: lines {c[0]}/{c[1]}, branches {c[2]}/{c[3]}")
+            for package in root.iter("package"):
+                pc = float(package.get("complexity") or 0)
+                complexity += pc
+                packages.append((package.get("name") or "(unnamed)",
+                                 100 * float(package.get("line-rate") or 0),
+                                 100 * float(package.get("branch-rate") or 0),
+                                 pc))
 
         line_rate = 100.0 * lc / lv if lv else 100.0
         branch_rate = 100.0 * bc / bv if bv else 100.0
         print(f"Total: line coverage {line_rate:.2f}%, branch coverage {branch_rate:.2f}%")
+
+        def pct(value):
+            text = f"{value:.1f}".rstrip("0").rstrip(".")
+            return f"{text}%"
+
+        def num(value):
+            return f"{value:.1f}".rstrip("0").rstrip(".")
+
+        def health(rate):
+            return "✔" if rate >= upper else "➖" if rate >= lower else "❌"
+
+        colour = "success" if line_rate >= upper else "yellow" if line_rate >= lower else "critical"
+        lines = [
+            f"![Code Coverage](https://img.shields.io/badge/Code%20Coverage-{line_rate:.0f}%25-{colour}?style=flat)",
+            "",
+            "Package | Line Rate | Branch Rate | Complexity | Health",
+            "-------- | --------- | ----------- | ---------- | ------",
+        ]
+        for name, pl, pb, pc in packages:
+            lines.append(f"{name} | {pct(pl)} | {pct(pb)} | {num(pc)} | {health(pl)}")
+        lines.append(f"**Summary** | **{pct(line_rate)}** ({lc} / {lv}) | **{pct(branch_rate)}** ({bc} / {bv}) "
+                     f"| **{num(complexity)}** | {health(line_rate)}")
+        with open(os.environ["REPORT_PATH"], "w", encoding="utf-8") as report:
+            report.write("\n".join(lines) + "\n")
+
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             out.write(f"line_rate={line_rate:.2f}\n")
             out.write(f"branch_rate={branch_rate:.2f}\n")
-            out.write(f"files={','.join(files)}\n")
         PY
-
-    - name: Generate coverage report
-      uses: irongut/CodeCoverageSummary@v1.3.0
-      with:
-        filename: ${{ steps.rates.outputs.files }}
-        badge: true
-        format: 'markdown'
-        output: 'both'
-        thresholds: ${{ inputs.thresholds }}
 
     - name: Add coverage PR comment
       if: ${{ inputs.add_pr_comment == 'true' && github.event_name == 'pull_request' }}
@@ -158,7 +175,7 @@ runs:
         MIN_LINE: ${{ inputs.minimum_coverage }}
         MIN_BRANCH: ${{ inputs.minimum_branch_coverage }}
       run: |
-        python3 - <<'PY'
+        "$(command -v python3 || command -v python)" - <<'PY'
         import os, sys
 
         def number(name):

@@ -10,10 +10,17 @@ permissions:
   contents: read
   pull-requests: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   passes:
-    name: Coverage above minimum passes
-    runs-on: ubuntu-latest
+    name: Coverage above minimum passes (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
 
@@ -36,6 +43,7 @@ jobs:
           test -s "$REPORT"
           grep -q "Fixture.Unit" "$REPORT"
           grep -q "Fixture.Integration" "$REPORT"
+          grep -qF "**Summary** | **75%** (90 / 120) | **75%** (30 / 40)" "$REPORT"
 
   below-minimum:
     name: Coverage below minimum fails
@@ -60,6 +68,10 @@ jobs:
             minimum_coverage: ''
             minimum_branch_coverage: ''
             coverage_directory: tests/fixtures/no-totals
+          - case: bad thresholds
+            minimum_coverage: ''
+            minimum_branch_coverage: ''
+            thresholds: 'fifty'
     steps:
       - uses: actions/checkout@v7
 
@@ -71,6 +83,7 @@ jobs:
           coverage_directory: ${{ matrix.coverage_directory || 'tests/fixtures/coverage' }}
           minimum_coverage: ${{ matrix.minimum_coverage }}
           minimum_branch_coverage: ${{ matrix.minimum_branch_coverage }}
+          thresholds: ${{ matrix.thresholds || '50 75' }}
           add_pr_comment: 'false'
           add_to_summary: 'false'
 
@@ -84,7 +97,7 @@ jobs:
           test "$OUTCOME" = "failure"
           # Input and file problems must stop the action before any rate is calculated
           case "$CASE" in
-            "no files"|"no totals") test -z "$LINE" ;;
+            "no files"|"no totals"|"bad thresholds") test -z "$LINE" ;;
             *) test "$LINE" = "75.00" ;;
           esac
 
